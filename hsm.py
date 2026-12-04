@@ -19,6 +19,10 @@ Used as a module by delete_source.py, and from the shell scripts as
                             online, number of copies, md5 of every copy
     hsm.py run COMMAND      run a short command, print its output, exit with its code
     hsm.py pending PATH     bytes below PATH that are not yet archived
+    hsm.py quota PROJECT    online bytes, online limit, total bytes, total limit,
+                            files, file limit of an HSM project (1024-based, as saminfo.sh)
+    hsm.py release PATH     release everything below PATH that is on tape from the
+                            online cache (saminfo.sh -Crelease, as hsm-release.sh does)
     hsm.py slot CMD ...     run CMD (e.g. rsync) while holding a connection slot
     hsm.py hold FILE PID    lock FILE (exit 1 at once if it is locked), print
                             'locked' and keep the lock until process PID ends
@@ -111,6 +115,46 @@ def ls(path, recursive=False):
         raise HSMError('samcli file ls %s returned no JSON: %s %s' % (path, out[:200], err[:200]))
 
 
+def quota(project):
+    """Quota of an HSM project from saminfo.sh -p<project>, sizes in bytes (T = TiB)."""
+    if not re.match(r'^[A-Za-z0-9._-]+$', project):
+        raise HSMError('unsafe project name: %r' % project)
+    units = {'K': 2 ** 10, 'M': 2 ** 20, 'G': 2 ** 30, 'T': 2 ** 40, 'P': 2 ** 50}
+
+    def size(v):
+        if v == '-':
+            return 0
+        return int(float(v[:-1]) * units[v[-1]]) if v[-1] in units else int(float(v))
+
+    rc, out, err = run('saminfo.sh -p%s' % project)
+    # saminfo.sh writes part of its table to stderr
+    for line in (out + '\n' + err).splitlines():
+        c = line.split()
+        if len(c) == 12 and c[3] == 'projects/' + project:
+            return {'online': size(c[6]), 'online_limit': size(c[7]), 'total': size(c[10]),
+                    'total_limit': size(c[11]), 'files': int(c[8]),
+                    'file_limit': int(c[9]) if c[9] != '-' else 0}
+    raise HSMError('no quota line for project %s in saminfo.sh output' % project)
+
+
+def release(path):
+    """Release everything below path that is archived from the online cache."""
+    check_path(path)
+    rc, out, err = run('saminfo.sh -v0 -Crelease -f%s/' % path)
+    if rc != 0:
+        raise HSMError('saminfo.sh -Crelease %s: %s' % (path, (err or out).strip()[:300]))
+    return out
+
+
+def stage(path):
+    """Ask the HSM to stage a file or folder from tape (returns at once)."""
+    check_path(path)
+    rc, out, err = run('saminfo.sh -Cstage -f%s' % path)
+    if rc != 0:
+        raise HSMError('saminfo.sh -Cstage %s: %s' % (path, (err or out).strip()[:300]))
+    return out
+
+
 def status(entry):
     """Archive state of one samcli entry."""
     flags = entry.get('status_flags') or []
@@ -161,6 +205,14 @@ def main():
             return rc
         elif cmd == 'pending':
             print(sum(s['size'] for s in files(args[0]).values() if not s['archdone']))
+        elif cmd == 'quota':
+            q = quota(args[0])
+            print('\t'.join(str(q[k]) for k in ('online', 'online_limit', 'total', 'total_limit',
+                                                 'files', 'file_limit')))
+        elif cmd == 'release':
+            sys.stdout.write(release(args[0]))
+        elif cmd == 'stage':
+            sys.stdout.write(stage(args[0]))
         elif cmd == 'slot':
             lock = slot()
             try:

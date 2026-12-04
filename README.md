@@ -31,6 +31,7 @@ Archives one directory:
 - Optionally compresses each tar ball with zstd (`--zstd`, writes `.tar.zst`); `--mode awiesm3` decides per tar ball
 - Uploads each tar ball with `rsync -t` while the next one is packed. rsync checks every transfer with a whole-file checksum, and the size in the archive is compared afterwards
 - Only uploads while less than `--cache-tb` (default 6 TB) in the archive folder are still waiting to be written to tape, because the project's online cache is 10 TB and the HSM only frees space that is on tape
+- Releases what is already on tape from the project's online cache when it is `--release-at` (default 80%) full, as `hsm-release.sh` does at 90%, so no separate `hsm-release.sh` session is needed
 - Optionally records the `md5sum` of each tar ball (`--md5`); `delete_source.py` compares it with the md5 of every tape copy
 - Optionally compares each tar ball against the source files with `tar --compare` (`--compare`)
 - Optionally removes each tar ball from scratch once its checks passed (`--delete-scratch`), so scratch only holds a few tar balls at a time
@@ -65,7 +66,7 @@ Called through the `delete_source.sh` that `archive.sh` writes. Dry run by defau
 ### `retrieve.sh`
 Gets files back from an archive folder written by `archive.sh`:
 - Reads `INDEX.txt` and selects files (`--match REGEX` on the original path, default all)
-- Asks the HSM to stage only the tar balls that hold them, at most `--stage-tb` (default 8 TB) ahead, and downloads each one with rsync once it is online
+- Asks the HSM to stage only the tar balls that hold them (`saminfo.sh -Cstage`), at most `--stage-tb` (default 8 TB) ahead, and downloads each one with rsync once it is online
 - Checks the md5 against every tape copy
 - Unpacks below `--to DIR` as `<source folder name>/...`, or to the original paths with `--restore`
 - Never overwrites existing files, and removes each downloaded tar ball once unpacked
@@ -131,6 +132,7 @@ Change `#SBATCH --account` in both scripts to the account that should be charged
 | `--years Y0-Y1` | awiesm3: only these model years, for a run that is still going (see above) |
 | `--restart-every N` | awiesm3: only archive restarts that end a multiple of N years, and the last one |
 | `--cache-tb N` | Upload only while less than N TB in the archive folder wait for tape, default 6; 0 turns the check off |
+| `--release-at P` | Release what is on tape from the project's online cache at P% of its quota, default 80; 0 turns it off |
 | `--staging DIR` | Tar balls, default `/albedo/scratch/user/<user>/archive_staging/<name>` |
 | `--state DIR` | Plan, logs, checksums, `delete_source.sh`, default `/albedo/work/user/<user>/archive_state/<name>` |
 | `--margin-hours N` | Start no new tar ball when fewer than N hours of the job are left, default 2 |
@@ -153,12 +155,12 @@ Change `#SBATCH --account` in both scripts to the account that should be charged
 
 ## Notes
 
-- **Connections**: the HSM allows 2 connections per user. Every ssh and rsync connection of these scripts holds one of two lock files in `~/.hsm_slots` below `/albedo/work/user/<user>` (`HSM_SLOT_DIR`), shared by all your jobs, so several archive and retrieve jobs together stay within the limit. The locks are fcntl locks, because `flock` locks on Albedo's GPFS only hold within one node. `HSM_CONN` changes the number.
+- **Connections**: the HSM documentation says 2 connections per user; HSM support (December 2026) is not sure this still holds for ScoutAM and allows trying up to 5. The default stays 2 until that is measured. Every ssh and rsync connection of these scripts holds one of two lock files in `~/.hsm_slots` below `/albedo/work/user/<user>` (`HSM_SLOT_DIR`), shared by all your jobs, so several archive and retrieve jobs together stay within the limit. The locks are fcntl locks, because `flock` locks on Albedo's GPFS only hold within one node. `HSM_CONN` changes the number.
 - **Restricted shell**: remote commands run in `samsh.sh` with only `/local/bin` on the path (`samcli`, `rsync`, `ls`, `mkdir`, `rm`, ...), must not start with `/` and should stay below 10 words. The shell always exits 0, so `hsm.py` appends `echo HSM_RC=$?` and reads the exit code from the output. Archive paths go through `eval` there, so they may only contain `A-Z a-z 0-9 . _ + - /`.
-- **Files and quota**: the HSM asks for files of at most 500 GB and counts files against the project's file quota, which is why small files are packed. Overwriting a file in the archive writes new tape copies, which is why rsync runs with `-t` and never with `-c`.
+- **Files and quota**: the HSM asks for files of at most 500 GB (10-300 GB tar balls are fine) and counts files against the project's file quota, which is why small files are packed. The space quota counts each file once, not once per tape copy. Overwriting a file in the archive writes new tape copies, which is why rsync runs with `-t` and never with `-c`.
 - **Tape state**: `ssh hsm.dmawi.de samcli file ls -l <path>` shows a five-character status (`a` archived, `o` online, `s` staging, ...), `samcli file ls -E <path>` the tape copies with their md5.
-- **Staging**: reading a file that is offline stages it automatically but holds the connection until the tape is read; `retrieve.sh` therefore asks for staging first (`samcli file stage`) and only downloads files that are online. The HSM documentation asks to stage no more than about 10 TB at a time.
-- Documentation: https://spaces.awi.de/x/aAx1HQ (HSM: File Access), support hsm-support@awi.de
+- **Staging**: reading a file that is offline stages it automatically but holds the connection until the tape is read; `retrieve.sh` therefore asks for staging first and only downloads files that are online. HSM support asks to stage with `saminfo.sh -Cstage -f<path>`, not `samcli file stage`; `saminfo.sh -Cc -f<dir>` counts online, offline and staging files. The HSM documentation asks to stage no more than about 10 TB at a time.
+- Documentation: https://spaces.awi.de/x/aAx1HQ (HSM: File Access), https://spaces.awi.de/spaces/HELP/pages/501064177/HSM+User+interface (all `saminfo.sh` options: `ssh hsm.dmawi.de saminfo.sh -h`), support hsm-support@awi.de
 
 ## License
 

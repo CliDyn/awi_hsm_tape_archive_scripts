@@ -71,6 +71,8 @@ usage() {
     echo "  --zstd-level N    zstd compression level (default 3, implies --zstd)"
     echo "  --cache-tb N      Upload only while less than N TB in DEST wait to be written to tape (default 6;"
     echo "                    the project's online cache is 10 TB). 0 turns the check off"
+    echo "  --release-at P    Release what is already on tape from the project's online cache when it is"
+    echo "                    P% full (default 80; as hsm-release.sh does at 90%). 0 turns it off"
     echo "  --staging DIR     Where tar balls are written (default /albedo/scratch/user/<user>/archive_staging/<name>)"
     echo "  --state DIR       Plan, logs and checksums (default /albedo/work/user/<user>/archive_state/<name>)"
     echo "  --margin-hours N  Start no new tar ball when less than N hours of the job are left (default 2)"
@@ -109,6 +111,7 @@ RESTART_EVERY=1
 STAGING=""
 STATE=""
 CACHE_TB=6
+RELEASE_AT=80
 ZSTD_LEVEL=""
 MARGIN_HOURS=2
 RESUBMIT=true
@@ -128,6 +131,7 @@ while [[ $# -gt 0 ]]; do
         --years) YEARS=$2; shift ;;
         --restart-every) RESTART_EVERY=$2; shift ;;
         --cache-tb) CACHE_TB=$2; shift ;;
+        --release-at) RELEASE_AT=$2; shift ;;
         --zstd) ZSTD_LEVEL=${ZSTD_LEVEL:-3} ;;
         --zstd-level) ZSTD_LEVEL=$2; shift ;;
         --staging) STAGING=$2; shift ;;
@@ -154,6 +158,7 @@ esac
 [[ $RESTART_EVERY =~ ^[1-9][0-9]*$ ]] || die "--restart-every needs a number of 1 or more: $RESTART_EVERY"
 [[ $CACHE_TB =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--cache-tb needs a number: $CACHE_TB"
 CACHE_BYTES=$(awk -v t="$CACHE_TB" 'BEGIN {printf "%d", t * 1e12}')
+[[ $RELEASE_AT =~ ^[0-9]+$ ]] && [ "$RELEASE_AT" -le 100 ] || die "--release-at needs a percentage: $RELEASE_AT"
 [[ $PACKERS =~ ^[1-9][0-9]*$ ]] || die "--packers needs a number of 1 or more: $PACKERS"
 WINDOW=${WINDOW:-$((PACKERS == 1 ? 3 : 2 * PACKERS + 1))}
 [[ $WINDOW =~ ^[0-9]+$ ]] && [ "$WINDOW" -gt "$PACKERS" ] \
@@ -165,6 +170,13 @@ DEST=${POSITIONAL[1]%/}
 # Archive paths go through eval in the HSM's restricted shell, so plain characters only
 [[ $DEST =~ ^/hs/[A-Za-z0-9._+/-]+$ && $DEST != *..* ]] \
     || die "Destination must be in the archive (/hs/...) and use only A-Z a-z 0-9 . _ + - /: $DEST"
+# The HSM project, whose online cache is released when it fills up
+HSM_PROJECT=""
+HSM_PROJECT_DIR=""
+if [[ $DEST =~ ^(/hs/[^/]+/projects/([^/]+)) ]]; then
+    HSM_PROJECT_DIR=${BASH_REMATCH[1]}
+    HSM_PROJECT=${BASH_REMATCH[2]}
+fi
 NAME=$(basename "$SOURCE")
 # A part of a run gets its own name, and with it its own state and staging folders
 if [ -n "$YEARS" ]; then
@@ -249,6 +261,9 @@ echo "  State:          $STATE"
 echo "  HSM:            ${HSM_HOST:-hsm.dmawi.de}, at most ${HSM_CONN:-2} connections"
 if [ "$CACHE_BYTES" -gt 0 ]; then
     echo "  Upload while:   less than ${CACHE_TB} TB in the archive folder wait for tape"
+fi
+if [ "$RELEASE_AT" -gt 0 ] && [ -n "$HSM_PROJECT" ]; then
+    echo "  Release cache:  at ${RELEASE_AT}% of the online quota of HSM project $HSM_PROJECT"
 fi
 if [ "$MODE" = awiesm3 ]; then
     echo "  Years:          ${YEARS:-all}"
@@ -413,6 +428,7 @@ wait_for_cache() {
     local need=$1 pending said=false
     [ "$CACHE_BYTES" -gt 0 ] || return 0
     while true; do
+        release_if_full
         if pending=$("${HSM[@]}" pending "$DEST" 2>&1) && [[ $pending =~ ^[0-9]+$ ]]; then
             if [ $((pending + need)) -le "$CACHE_BYTES" ] || [ "$pending" -eq 0 ]; then
                 $said && echo "$(date '+%F %T') $((pending / 1000000000)) GB wait for tape, uploading"
@@ -425,6 +441,26 @@ wait_for_cache() {
         fi
         sleep 600
     done
+}
+
+# The project's online cache (10 TB) also holds files that are already on tape
+# until they are released. Like hsm-release.sh, release them when the cache is
+# RELEASE_AT % full; only data on tape is released, so this is safe. Checked at
+# most every 10 minutes by all uploads of this job together.
+release_if_full() {
+    local stamp="$STATE/release_checked" q online limit
+    [ "$RELEASE_AT" -gt 0 ] && [ -n "$HSM_PROJECT" ] || return 0
+    if [ -f "$stamp" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt 600 ]; then
+        return 0
+    fi
+    touch "$stamp"
+    q=$("${HSM[@]}" quota "$HSM_PROJECT" 2>&1) || { echo "could not read the HSM quota: $q"; return 0; }
+    read -r online limit _ <<<"$q"
+    [[ $online =~ ^[0-9]+$ && $limit =~ ^[1-9][0-9]*$ ]] || return 0
+    if [ $((online * 100)) -ge $((limit * RELEASE_AT)) ]; then
+        echo "$(date '+%F %T') online cache $((online / 1000000000)) of $((limit / 1000000000)) GB, releasing what is on tape"
+        "${HSM[@]}" release "$HSM_PROJECT_DIR" > /dev/null 2>&1 || echo "release failed"
+    fi
 }
 
 # Copy one file into an archive folder. rsync checks every transfer with a

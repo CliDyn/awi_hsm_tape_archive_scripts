@@ -183,9 +183,10 @@ refresh_listing() {
     done < "$LISTING"
 }
 
-# Ask the HSM to stage one archive file (returns at once)
+# Ask the HSM to stage one archive file (returns at once). HSM support asks
+# for saminfo.sh -Cstage, not samcli file stage.
 stage() {
-    "${HSM[@]}" run samcli file stage "$ARCHIVE/$1" > "$STAGING/logs/stage_$(logname "$1").log" 2>&1
+    "${HSM[@]}" stage "$ARCHIVE/$1" > "$STAGING/logs/stage_$(logname "$1").log" 2>&1
 }
 
 # Wait until an archive file is online, at most 48 h

@@ -72,20 +72,8 @@ def usage_file(project):
 
 def hsm_quota(project):
     """(total bytes, limit, files, file limit, online bytes, online limit) of an HSM project."""
-    units = {'K': 1e3, 'M': 1e6, 'G': 1e9, 'T': 1e12, 'P': 1e15}
-
-    def size(s):
-        if s == '-':
-            return 0
-        return float(s[:-1]) * units[s[-1]] if s[-1] in units else float(s)
-
-    rc, out, err = hsm.run('saminfo.sh -q')
-    # saminfo.sh writes part of its table to stderr
-    for line in (out + '\n' + err).splitlines():
-        c = line.split()
-        if len(c) == 12 and c[3] == 'projects/' + project:
-            return (size(c[10]), size(c[11]), int(c[8]), int(c[9]), size(c[6]), size(c[7]))
-    return None
+    q = hsm.quota(project)
+    return (q['total'], q['total_limit'], q['files'], q['file_limit'], q['online'], q['online_limit'])
 
 
 def archive_runs(state_root):
@@ -207,9 +195,10 @@ def main():
         used, limit, files, flimit, online, olimit = q
         md += ['## HSM project %s' % args.hsm_project, '',
                '| | Used | Limit | Used % |', '|---|---|---|---|',
-               '| Space on tape | %.2f TB | %.0f TB | %s |' % (used / TB, limit / TB, pct(used, limit)),
+               '| Space on tape (counted once, not per copy) | %.2f TiB | %.0f TiB | %s |'
+               % (used / TIB, limit / TIB, pct(used, limit)),
                '| Files | %s | %s | %s |' % (format(files, ','), format(flimit, ','), pct(files, flimit)),
-               '| Online cache | %.2f TB | %.0f TB | %s |' % (online / TB, olimit / TB, pct(online, olimit)),
+               '| Online cache | %.2f TiB | %.0f TiB | %s |' % (online / TIB, olimit / TIB, pct(online, olimit)),
                '']
 
     runs = archive_runs(args.state_root)
@@ -241,6 +230,13 @@ def main():
                       % (name, owner, t['bytes'] / TB, format(files, ','), format(t['work'], ','),
                          format(t['venv'], ',')))
         md.append('')
+
+    elif os.path.exists(out_path):
+        # Without --runs, keep the run table of the last walk (it says when it was walked)
+        previous = open(out_path).read()
+        if '\n## Run folders\n' in previous:
+            md.append('## Run folders' + previous.split('\n## Run folders', 1)[1].rstrip('\n'))
+            md.append('')
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path + '~', 'w') as f:
