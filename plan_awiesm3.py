@@ -94,7 +94,12 @@ def list_dir(path, work):
     """Files and subfolders of one folder, without sizes. In run_*/work only the
     kept logs are taken and subfolders are not entered."""
     files, dirs, skipped = [], [], 0
-    with os.scandir(path) as it:
+    try:
+        it = os.scandir(path)
+    except PermissionError:
+        # Another user's folder with mode 700; reported, its content is not in the plan
+        return files, dirs, skipped, path
+    with it:
         for e in it:
             if e.is_dir(follow_symlinks=False):
                 if work:
@@ -105,7 +110,7 @@ def list_dir(path, work):
                 skipped += 1
             else:
                 files.append(File(e.path, 0, e.is_symlink()))
-    return files, dirs, skipped
+    return files, dirs, skipped, None
 
 
 def set_size(f):
@@ -120,17 +125,20 @@ def set_size(f):
 
 
 def scan(pool, top):
-    """Return all files below top, the excluded folders and the number of run_*/work entries left out.
+    """Return all files below top, the excluded folders, the number of run_*/work entries left out
+    and the folders that could not be listed.
 
     A stat of a large file on Lustre asks the storage servers for its size and
     is slow, so sizes are taken in parallel after the listing.
     """
-    files, excluded, work_skipped = [], [], 0
+    files, excluded, work_skipped, denied = [], [], 0, []
     pending = {pool.submit(list_dir, top, False)}
     while pending:
         finished, pending = wait(pending, return_when=FIRST_COMPLETED)
         for fut in finished:
-            found, dirs, skipped = fut.result()
+            found, dirs, skipped, no_access = fut.result()
+            if no_access:
+                denied.append(os.path.relpath(no_access, top) + '/')
             files.extend(found)
             work_skipped += skipped
             for d in dirs:
@@ -151,7 +159,7 @@ def scan(pool, top):
             work_skipped += 1
         else:
             kept.append(f)
-    return kept, excluded, work_skipped
+    return kept, excluded, work_skipped, denied
 
 
 def zstd_sample(zstd, f):
@@ -268,12 +276,15 @@ def main():
     parser.add_argument('--max-gb', type=float, default=100)
     parser.add_argument('--years', help='only plan these model years, e.g. 1850-2049')
     parser.add_argument('--zstd', default='zstd')
-    parser.add_argument('--restart-every', type=int, default=1,
+    parser.add_argument('--restart-every', default='10',
                         help='only archive restarts that end a multiple of N years (e.g. 3199 for 50), '
-                             'plus the last one; the others stay in the source')
+                             'plus the last one; "last" keeps only the last one, 1 keeps all. '
+                             'The others stay in the source (default 10)')
     parser.add_argument('--jobs', type=int, default=32)
     args = parser.parse_args()
     lo, hi = args.min_gb * GB, args.max_gb * GB
+    if args.restart_every != 'last' and not re.match(r'^[1-9][0-9]*$', args.restart_every):
+        sys.exit('ERROR: --restart-every needs a number of 1 or more, or "last"')
     top = os.path.abspath(args.source)
     y0 = y1 = None
     if args.years:
@@ -284,7 +295,7 @@ def main():
     segment = y0 is not None
 
     pool = ThreadPoolExecutor(args.jobs)
-    files, excluded, work_skipped = scan(pool, top)
+    files, excluded, work_skipped, denied = scan(pool, top)
     damaged = [f for f in files if EXCLUDE_FILE.match(os.path.relpath(f.path, top))]
     files = [f for f in files if not EXCLUDE_FILE.match(os.path.relpath(f.path, top))]
     link_targets = set(pool.map(link_target, [f for f in files
@@ -391,9 +402,11 @@ def main():
     # Restarts left out with --restart-every stay in the source: they are in no
     # tar ball, so delete_source.py lists them as never packed and keeps them
     skipped_restarts = defaultdict(list)
-    if args.restart_every > 1 and restarts:
+    if args.restart_every != '1' and restarts:
         years = sorted(set(y for y, _ in restarts))
-        keep_years = set(y for y in years if (y + 1) % args.restart_every == 0) | {years[-1]}
+        keep_years = {years[-1]}
+        if args.restart_every != 'last':
+            keep_years |= set(y for y in years if (y + 1) % int(args.restart_every) == 0)
         for year, comp in list(restarts):
             if year not in keep_years:
                 skipped_restarts[year].extend(restarts.pop((year, comp)))
@@ -426,8 +439,13 @@ def main():
         if sum(t for t, _ in items) < lo:
             mixed[(comp, 'mixed')].extend(items)
             del small[(comp, stream)]
-    for key, items in mixed.items():
-        small[key] = items
+    for (comp, _), items in mixed.items():
+        others = [k for k in small if k[0] == comp]
+        if sum(t for t, _ in items) < lo and others:
+            # Still below --min-gb: join the smallest bundle of the same component
+            small[min(others, key=lambda k: sum(t for t, _ in small[k]))].extend(items)
+        else:
+            small[(comp, 'mixed')] = items
     for (comp, stream), items in sorted(small.items()):
         bundles = fill(sorted(items, key=lambda x: x[1][0]), lo, hi)
         for i, bundle in enumerate(bundles):
@@ -457,7 +475,7 @@ def main():
     for (year, comp), fs in restarts.items():
         comp_files[comp].extend(fs)
     comp_ratio = measure(pool, args.zstd, comp_files)
-    dates = []
+    dates, restart_tars = [], []
     for year in sorted(set(y for y, _ in restarts)):
         fs = [f for comp in sorted(comp_files) for f in restarts.get((year, comp), [])]
         tape = sum(f.size / comp_ratio[comp] for comp in comp_files for f in restarts.get((year, comp), []))
@@ -469,8 +487,14 @@ def main():
         first, last = group[0][0], group[-1][0]
         name = 'restart_%d1231' % first if first == last else 'restart_%d1231-%d1231' % (first, last)
         comps = sorted(set(c for (y, c) in restarts if first <= y <= last))
-        tars.append(Tar('restart/%s.tar' % name, members, raw / tape if tape else 1.0,
-                        '%d dates: %s' % (len(group), ' '.join(comps))))
+        restart_tars.append(Tar('restart/%s.tar' % name, members, raw / tape if tape else 1.0,
+                                '%d dates: %s' % (len(group), ' '.join(comps))))
+    # Restarts below --min-gb altogether (e.g. --restart-every last) go into the
+    # logs and config tar ball, which is small as well
+    restart_to_logs = []
+    if len(restart_tars) == 1 and restart_tars[0].tape < lo and logs and not segment:
+        restart_to_logs = restart_tars.pop()
+    tars.extend(restart_tars)
     if restart_common:
         r = measure(pool, args.zstd, {'c': restart_common}, 5)['c']
         if sum(f.size for f in restart_common) / r < lo:
@@ -493,9 +517,14 @@ def main():
         r = measure(pool, args.zstd, {'l': fs}, 10)['l']
         bundles = fill([(f.size / r, f) for f in sorted(fs, key=lambda f: f.path)], lo, hi)
         for i, b in enumerate(bundles):
-            tars.append(Tar(numbered(name, i, len(bundles)) + '.tar', b, r,
-                            'files without a year, snapshot of the running experiment' if keep else '',
-                            keep=keep))
+            t = Tar(numbered(name, i, len(bundles)) + '.tar', b, r,
+                    'files without a year, snapshot of the running experiment' if keep else '', keep=keep)
+            if restart_to_logs and not keep and i == len(bundles) - 1:
+                rt = restart_to_logs
+                tape = t.tape + rt.tape
+                t = Tar('%s_logs_config.tar' % rt.name[:-4], b + rt.files,
+                        (t.raw + rt.raw) / tape, 'with ' + rt.note)
+            tars.append(t)
 
     names = [t.name for t in tars]
     if len(set(names)) != len(names):
@@ -558,7 +587,7 @@ def main():
         print('  %d files outside %d-%d (%.0f GB), for a later archive'
               % (len(later), y0, y1, sum(f.size for f in later) / GB))
     if skipped_restarts:
-        print('  restarts of %d dates (%.0f GB), only every %d years and the last one are kept (--restart-every)'
+        print('  restarts of %d dates (%.0f GB), left out by --restart-every %s'
               % (len(skipped_restarts), sum(f.size for fs in skipped_restarts.values() for f in fs) / GB,
                  args.restart_every))
     kept = [t for t in tars if t.keep]
@@ -573,10 +602,11 @@ def main():
         for folder, fs in sorted(unmatched.items()):
             print('  %s: %d files, %.1f GB, e.g. %s' % (folder, len(fs), sum(f.size for f in fs) / GB,
                                                      os.path.basename(fs[0].path)))
-    unreadable = sorted(os.path.relpath(f.path, top) for t in tars for f in t.files if not f.readable)
+    unreadable = sorted(denied + [os.path.relpath(f.path, top) for t in tars for f in t.files if not f.readable])
     if unreadable:
         print('')
-        print('NOT READABLE for you, packing would fail; the owner must make them readable '
+        print('NOT READABLE for you, packing would fail (a folder ending in / could not even be listed, '
+              'so its content is missing from the plan); the owner must make them readable '
               '(chmod -R g+rX) or remove them:')
         for p in unreadable[:30]:
             print('  ' + p)

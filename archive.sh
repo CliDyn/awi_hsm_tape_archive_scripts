@@ -65,6 +65,7 @@ usage() {
     echo "                    100 GB tar ball uploads in about 3 hours)"
     echo "  --min-gb N        awiesm3: smaller variables are bundled (default 10)"
     echo "  --restart-every N awiesm3: only archive restarts that end a multiple of N years, and the last one"
+    echo "                    (default 10; 1 keeps all; 'last' only the last one, e.g. for a spinup)"
     echo "  --years Y0-Y1     awiesm3: only these model years, for a run that is still going on."
     echo "                    Files without a year are packed as a snapshot and never deleted"
     echo "  --zstd            generic: compress tar balls with zstd (.tar.zst), using all CPUs of the job."
@@ -108,7 +109,7 @@ TARGET_GB=90
 MAX_GB=""
 MIN_GB=10
 YEARS=""
-RESTART_EVERY=1
+RESTART_EVERY=10
 STAGING=""
 STATE=""
 CACHE_TB=6
@@ -158,7 +159,7 @@ case $MODE in
     *) die "Unknown mode: $MODE (generic or awiesm3)" ;;
 esac
 [[ $MARGIN_HOURS =~ ^[0-9]+$ ]] || die "--margin-hours needs a whole number: $MARGIN_HOURS"
-[[ $RESTART_EVERY =~ ^[1-9][0-9]*$ ]] || die "--restart-every needs a number of 1 or more: $RESTART_EVERY"
+[[ $RESTART_EVERY =~ ^([1-9][0-9]*|last)$ ]] || die "--restart-every needs a number of 1 or more, or last: $RESTART_EVERY"
 [[ $CACHE_TB =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--cache-tb needs a number: $CACHE_TB"
 CACHE_BYTES=$(awk -v t="$CACHE_TB" 'BEGIN {printf "%d", t * 1e12}')
 [[ $RELEASE_AT =~ ^[0-9]+$ ]] && [ "$RELEASE_AT" -le 100 ] || die "--release-at needs a percentage: $RELEASE_AT"
