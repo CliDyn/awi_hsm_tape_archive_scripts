@@ -258,7 +258,7 @@ echo "  Source:         $SOURCE"
 echo "  Archive:        $DEST"
 echo "  Staging:        $STAGING"
 echo "  State:          $STATE"
-echo "  HSM:            ${HSM_HOST:-hsm.dmawi.de}, at most ${HSM_CONN:-2} connections"
+echo "  HSM:            ${HSM_HOST:-hsm.dmawi.de}, at most ${HSM_CONN:-5} connections"
 if [ "$CACHE_BYTES" -gt 0 ]; then
     echo "  Upload while:   less than ${CACHE_TB} TB in the archive folder wait for tape"
 fi

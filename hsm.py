@@ -6,7 +6,8 @@ The HSM gives a restricted shell (samsh.sh): commands run with only
 and always exit 0. Every remote command is therefore sent as
 '<command>; echo HSM_RC=$?' and the exit code is read from the output.
 
-At most HSM_CONN (default 2) ssh or rsync connections per user are allowed.
+At most HSM_CONN (default 5, as HSM support allows) ssh or rsync connections
+per user are used.
 Every connection made by these scripts holds one of HSM_CONN lock files in
 HSM_SLOT_DIR, which is shared by all jobs of the user, so parallel archive
 and retrieve jobs together stay within the limit. On Albedo's GPFS flock()
@@ -38,7 +39,7 @@ import sys
 import time
 
 HOST = os.environ.get('HSM_HOST', 'hsm.dmawi.de')
-CONN = int(os.environ.get('HSM_CONN', '2'))
+CONN = int(os.environ.get('HSM_CONN', '5'))
 SLOT_DIR = os.environ.get('HSM_SLOT_DIR', os.path.join('/albedo/work/user', os.environ.get('USER', ''), '.hsm_slots'))
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30', '-o', 'ServerAliveInterval=60']
 SAFE = re.compile(r'^/hs/[A-Za-z0-9._+/-]+$')
