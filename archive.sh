@@ -18,7 +18,7 @@
 # the tar balls to tape.
 #
 # Modes:
-#   generic  (default) ~190 GB tar balls in directory order, see plan_generic.py
+#   generic  (default) ~90 GB tar balls in directory order, see plan_generic.py
 #   awiesm3  AWI-ESM3 experiment folder: one output variable per tar ball (in
 #            chunks of whole years), one tar ball per restart date, logs and
 #            config together; see plan_awiesm3.py
@@ -59,9 +59,10 @@ usage() {
     echo "                    (default 3 with one packer, 2*packers+1 with more; with --delete-scratch)"
     echo "  --packers N       Pack N tar balls at the same time (default 2 in awiesm3, 1 in generic); helps when reading"
     echo "                    the source, not the upload, limits the speed"
-    echo "  --target-gb N     generic: target tar ball size in GB before compression (default 190)"
-    echo "  --max-gb N        Maximum tar ball size in GB (generic: before compression, default 200;"
-    echo "                    awiesm3: on tape, default 300)"
+    echo "  --target-gb N     generic: target tar ball size in GB before compression (default 90)"
+    echo "  --max-gb N        Maximum tar ball size in GB (generic: before compression, default 100;"
+    echo "                    awiesm3: on tape, default 100; at ~10 MB/s per stream a"
+    echo "                    100 GB tar ball uploads in about 3 hours)"
     echo "  --min-gb N        awiesm3: smaller variables are bundled (default 10)"
     echo "  --restart-every N awiesm3: only archive restarts that end a multiple of N years, and the last one"
     echo "  --years Y0-Y1     awiesm3: only these model years, for a run that is still going on."
@@ -103,7 +104,7 @@ DELETE_SCRATCH=false
 DRY_RUN=false
 WINDOW=""
 PACKERS=""
-TARGET_GB=190
+TARGET_GB=90
 MAX_GB=""
 MIN_GB=10
 YEARS=""
@@ -149,9 +150,11 @@ done
 [ ${#POSITIONAL[@]} -eq 2 ] || usage 1
 
 case $MODE in
-    generic) MAX_GB=${MAX_GB:-200}; PACKERS=${PACKERS:-1} ;;
+    generic) MAX_GB=${MAX_GB:-100}; PACKERS=${PACKERS:-1} ;;
     # Two packers more than doubled the speed on /work (piControl, Dec 2026)
-    awiesm3) MAX_GB=${MAX_GB:-300}; ZSTD_LEVEL=${ZSTD_LEVEL:-3}; PACKERS=${PACKERS:-2} ;;
+    # 100 GB: writing into /hs runs at ~10 MB/s per stream, so a tar ball uploads in
+    # about 3 hours and one cut off by the job time limit costs little (Dec 2026)
+    awiesm3) MAX_GB=${MAX_GB:-100}; ZSTD_LEVEL=${ZSTD_LEVEL:-3}; PACKERS=${PACKERS:-2} ;;
     *) die "Unknown mode: $MODE (generic or awiesm3)" ;;
 esac
 [[ $MARGIN_HOURS =~ ^[0-9]+$ ]] || die "--margin-hours needs a whole number: $MARGIN_HOURS"

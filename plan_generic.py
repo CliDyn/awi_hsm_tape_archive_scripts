@@ -39,8 +39,8 @@ def main():
     parser.add_argument('source')
     parser.add_argument('plan')
     parser.add_argument('--name', required=True, help='prefix of the tar ball names')
-    parser.add_argument('--target-gb', type=float, default=190)
-    parser.add_argument('--max-gb', type=float, default=200)
+    parser.add_argument('--target-gb', type=float, default=90)
+    parser.add_argument('--max-gb', type=float, default=100)
     parser.add_argument('--compress', choices=['none', 'zstd'], default='none')
     args = parser.parse_args()
     if args.target_gb > args.max_gb:

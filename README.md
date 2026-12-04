@@ -26,7 +26,7 @@ You also need an HSM project (apply in eResources). Check its quota with `ssh hs
 
 ### `archive.sh`
 Archives one directory:
-- Plans the tar balls: ~190 GB tar balls in directory order (`plan_generic.py`), or per variable for AWI-ESM3 experiments (`--mode awiesm3`, see below)
+- Plans the tar balls: ~90 GB tar balls in directory order (`plan_generic.py`), or per variable for AWI-ESM3 experiments (`--mode awiesm3`, see below)
 - Packs tar balls on scratch and checks the `tar` exit code
 - Optionally compresses each tar ball with zstd (`--zstd`, writes `.tar.zst`); `--mode awiesm3` decides per tar ball
 - Uploads each tar ball with `rsync -t` while the next one is packed. rsync checks every transfer with a whole-file checksum, and the size in the archive is compared afterwards
@@ -44,7 +44,7 @@ The first real run copies the scripts to `<state>/tool/` (with the git commit in
 
 ### `--mode awiesm3` (`plan_awiesm3.py`)
 For an AWI-ESM3 experiment folder, so that single variables can be retrieved, e.g. to cmorize them again, without the whole experiment:
-- **Output** (`outdata/oifs`, `outdata/fesom`, `outdata/lpj_guess`): one variable per tar ball. If all years of a variable fit below `--max-gb` (default 300 GB on tape), they go into one tar ball; otherwise the years are split into chunks of 1, 2, 5, 10, 20, 25, 50 or 100 years, aligned to the calendar. Variables smaller than `--min-gb` (default 10 GB) are bundled per component and output stream (e.g. `oifs/atmos_mon_bundle_1850-1999.tar`); streams that add up to less than `--min-gb` are bundled together per component (`oifs/mixed_bundle_...`). OpenIFS WAM output (`swh.wam_3h.1850.nc`) is treated like the other OpenIFS streams (`oifs/wam_3h_swh_...`), FESOM iceberg tracks (`buoys_track.nc_<dates>`) as one variable.
+- **Output** (`outdata/oifs`, `outdata/fesom`, `outdata/lpj_guess`): one variable per tar ball. If all years of a variable fit below `--max-gb` (default 100 GB on tape), they go into one tar ball; otherwise the years are split into chunks of 1, 2, 5, 10, 20, 25, 50 or 100 years, aligned to the calendar. Variables smaller than `--min-gb` (default 10 GB) are bundled per component and output stream (e.g. `oifs/atmos_mon_bundle_1850-1999.tar`); streams that add up to less than `--min-gb` are bundled together per component (`oifs/mixed_bundle_...`). OpenIFS WAM output (`swh.wam_3h.1850.nc`) is treated like the other OpenIFS streams (`oifs/wam_3h_swh_...`), FESOM iceberg tracks (`buoys_track.nc_<dates>`) as one variable.
 - **Restarts**: one tar ball per restart date with all components (`restart/restart_18511231.tar.zst`). Dates whose restarts are smaller than `--min-gb` share a tar ball (`restart/restart_31591231-31641231.tar.zst`). With `--restart-every N` only the restarts that end a multiple of N years (e.g. 3199 for 50) and the last one are archived; the others stay in the source. Both FESOM restart names are recognised (`fesom.1850.oce.restart` and `fesom.1851-01-01.oce.restart`), and iceberg restarts go with their date. Restart files without a date go into `restart/restart_common.tar`, or into `logs_config` if they are small.
 - **Logs and config**: `log/`, `config/`, `scripts/`, `bin/`, `.venv*` and the rest of the folder go into `logs_config.tar.zst`. From `run_*/work` only small logs that exist nowhere else are taken (`debug.root.03`+, `*.log`, `*.clock`, ...); the rest of `work/` holds copies of output, restarts and of the logs in `log/`.
 - **Not archived**: `input/`, `run_*/input`, `run_*/bin`, `outdata/fesom/regridded`, `outdata/fesom_damaged_links`, links named `outdata/*/*.damaged`.
@@ -127,8 +127,8 @@ Change `#SBATCH --account` in both scripts to the account that should be charged
 | `--zstd-level N` | zstd level, default 3 (implies `--zstd`) |
 | `--window N` | Max tar balls on scratch, being packed or waiting for upload; default 3 with one packer, 2×packers+1 with more |
 | `--packers N` | Pack N tar balls at the same time; default 2 in awiesm3, 1 in generic. zstd threads are split between the packers |
-| `--target-gb N` / `--max-gb N` | generic: tar ball size before compression, default 190 / 200 GB |
-| `--min-gb N` / `--max-gb N` | awiesm3: tar ball size on tape, default 10 / 300 GB |
+| `--target-gb N` / `--max-gb N` | generic: tar ball size before compression, default 90 / 100 GB |
+| `--min-gb N` / `--max-gb N` | awiesm3: tar ball size on tape, default 10 / 100 GB. 100 GB because writing into `/hs` runs at about 10 MB/s per stream, so one tar ball uploads in about 3 hours and an upload cut off by the 12 h job limit costs little |
 | `--years Y0-Y1` | awiesm3: only these model years, for a run that is still going (see above) |
 | `--restart-every N` | awiesm3: only archive restarts that end a multiple of N years, and the last one |
 | `--cache-tb N` | Upload only while less than N TB in the archive folder wait for tape, default 6; 0 turns the check off |

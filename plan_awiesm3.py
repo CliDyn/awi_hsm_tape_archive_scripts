@@ -262,7 +262,7 @@ def main():
     parser.add_argument('source')
     parser.add_argument('plan')
     parser.add_argument('--min-gb', type=float, default=10)
-    parser.add_argument('--max-gb', type=float, default=300)
+    parser.add_argument('--max-gb', type=float, default=100)
     parser.add_argument('--years', help='only plan these model years, e.g. 1850-2049')
     parser.add_argument('--zstd', default='zstd')
     parser.add_argument('--restart-every', type=int, default=1,
