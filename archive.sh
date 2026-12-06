@@ -301,11 +301,13 @@ mkdir -p "$STAGING" || die "Cannot create $STAGING"
 
 # One job per state directory: a second one would pack and upload the same tar
 # balls. flock only holds within one node on GPFS, so a helper holds an fcntl
-# lock until this script ends (it waits for its uploads before it ends).
-"${HSM[@]}" hold "$STATE/lock" $$ > "$STATE/lock.holder" 2>&1 &
+# lock until this script ends (it waits for its uploads before it ends). It
+# waits up to 2 minutes for the lock, which the job before a follow-up job
+# can still hold for a few seconds after it ended.
+"${HSM[@]}" hold "$STATE/lock" $$ 120 > "$STATE/lock.holder" 2>&1 &
 holder=$!
 disown "$holder"   # keeps 'wait' below from waiting for it
-for _ in $(seq 30); do
+for _ in $(seq 150); do
     grep -q '^locked' "$STATE/lock.holder" 2>/dev/null && break
     kill -0 "$holder" 2>/dev/null || break
     sleep 1

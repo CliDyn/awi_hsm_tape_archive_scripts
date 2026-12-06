@@ -25,8 +25,10 @@ Used as a module by delete_source.py, and from the shell scripts as
     hsm.py release PATH     release everything below PATH that is on tape from the
                             online cache (saminfo.sh -Crelease, as hsm-release.sh does)
     hsm.py slot CMD ...     run CMD (e.g. rsync) while holding a connection slot
-    hsm.py hold FILE PID    lock FILE (exit 1 at once if it is locked), print
-                            'locked' and keep the lock until process PID ends
+    hsm.py hold FILE PID [WAIT]
+                            lock FILE (waiting up to WAIT seconds, default 120, if it
+                            is locked; exit 1 after that), print 'locked' and keep
+                            the lock until process PID ends
 """
 
 import errno
@@ -222,7 +224,13 @@ def main():
                 lock.close()
         elif cmd == 'hold':
             path, pid = args[0], int(args[1])
+            # The job before a follow-up job may still hold the lock for a few
+            # seconds after it ended (Slurm cleanup, GPFS releasing the lock)
+            deadline = time.time() + (int(args[2]) if len(args) > 2 else 120)
             lock = try_lock(path)
+            while not lock and time.time() < deadline:
+                time.sleep(5)
+                lock = try_lock(path)
             if not lock:
                 return 1
             print('locked', flush=True)
