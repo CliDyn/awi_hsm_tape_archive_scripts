@@ -221,39 +221,54 @@ def split_years(per_year, lo, hi):
     return chunks
 
 
+def balance_last(bundles, lo):
+    """If the last bundle is below lo and could not join the one before (that
+    would pass hi), move items from the end of the one before into it until
+    the last one reaches lo, as long as the one before stays at lo or above."""
+    if len(bundles) < 2:
+        return bundles
+    prev, last = bundles[-2], bundles[-1]
+    size = lambda b: sum(s for s, _ in b)
+    while size(last) < lo and len(prev) > 1 and size(prev) - prev[-1][0] >= lo:
+        last.insert(0, prev.pop())
+    return bundles
+
+
 def fill(items, lo, hi):
-    """Greedy bundles of (size, payload) items up to hi; a short last one joins the previous."""
+    """Greedy bundles of (size, payload) items up to hi; a short last one joins
+    the previous or takes items from it."""
     bundles, cur, size = [], [], 0.0
     for s, item in items:
         if cur and size + s > hi:
-            bundles.append((size, cur))
+            bundles.append(cur)
             cur, size = [], 0.0
-        cur.append(item)
+        cur.append((s, item))
         size += s
     if cur:
-        if bundles and size < lo and bundles[-1][0] + size <= hi:
-            bundles[-1] = (bundles[-1][0] + size, bundles[-1][1] + cur)
+        if bundles and size < lo and sum(s for s, _ in bundles[-1]) + size <= hi:
+            bundles[-1] = bundles[-1] + cur
         else:
-            bundles.append((size, cur))
-    return [b for _, b in bundles]
+            bundles.append(cur)
+    return [[item for _, item in b] for b in balance_last(bundles, lo)]
 
 
 def fill_min(items, lo, hi):
     """Bundles of (size, payload) items that are closed as soon as they reach lo
-    (or the next item would pass hi); a short last one joins the previous."""
+    (or the next item would pass hi); a short last one joins the previous or
+    takes items from it."""
     bundles, cur, size = [], [], 0.0
     for s, item in items:
         if cur and (size >= lo or size + s > hi):
-            bundles.append((size, cur))
+            bundles.append(cur)
             cur, size = [], 0.0
-        cur.append(item)
+        cur.append((s, item))
         size += s
     if cur:
-        if bundles and size < lo and bundles[-1][0] + size <= hi:
-            bundles[-1] = (bundles[-1][0] + size, bundles[-1][1] + cur)
+        if bundles and size < lo and sum(s for s, _ in bundles[-1]) + size <= hi:
+            bundles[-1] = bundles[-1] + cur
         else:
-            bundles.append((size, cur))
-    return [b for _, b in bundles]
+            bundles.append(cur)
+    return [[item for _, item in b] for b in balance_last(bundles, lo)]
 
 
 def numbered(name, i, n):
