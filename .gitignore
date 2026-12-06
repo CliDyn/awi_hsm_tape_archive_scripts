@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+# Slurm logs of archive.sh and retrieve.sh jobs submitted from here
+archive_*.log
+retrieve_*.log
