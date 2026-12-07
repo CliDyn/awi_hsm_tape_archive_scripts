@@ -299,6 +299,18 @@ fi
 mkdir -p "$STATE"/{plan,idx,manifest,md5,compare,packed,done,logs} || die "Cannot create $STATE"
 mkdir -p "$STAGING" || die "Cannot create $STAGING"
 
+# Keep the Slurm log of this job with the rest of the state, as
+# <state>/archive_<job>.log, copied when the script ends (also after an error)
+JOB_LOG=$(sed -n 's/^ *StdOut=\(.*\)$/\1/p' <<<"${JOB_INFO:-}")
+if ! $DRY_RUN && [ -n "${SLURM_JOB_ID:-}" ] && [ -f "$JOB_LOG" ]; then
+    copy_job_log() {
+        cp -p "$JOB_LOG" "$STATE/archive_${SLURM_JOB_ID}.log" 2>/dev/null || true
+    }
+    trap copy_job_log EXIT
+    # Slurm stops a job with SIGTERM; exit through the EXIT trap
+    trap 'exit 143' TERM
+fi
+
 # One job per state directory: a second one would pack and upload the same tar
 # balls. flock only holds within one node on GPFS, so a helper holds an fcntl
 # lock until this script ends (it waits for its uploads before it ends). It
