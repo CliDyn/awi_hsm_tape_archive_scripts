@@ -562,10 +562,11 @@ process_tar() {
         fail "$n: checks failed, tar ball kept in $STAGING, see $STATE/logs/$n.log"
         return 1
     fi
+    # done before the scratch copy goes, so the main loop never sees neither
+    date '+%F %T' > "$STATE/done/$n"
     if $DELETE_SCRATCH; then
         rm -f "$tarfile" && echo "removed $tarfile"
     fi
-    date '+%F %T' > "$STATE/done/$n"
     log "$n: uploaded and verified in $((SECONDS - t0)) s"
 }
 
@@ -669,15 +670,42 @@ fi
 # Markers left by a job that was killed while packing
 find "$STAGING" -type f -name '*.packing' -delete
 
+# The archive folder (and the subfolder of tar ball $1) must exist before an upload
+make_dest_dirs() {
+    if [ ! -f "$STATE/dest_made" ]; then
+        remote_dir "$DEST" || { fail "could not create $DEST in the archive"; return 1; }
+        touch "$STATE/dest_made"
+    fi
+    if [[ $1 == */* ]] && ! remote_dir "$(dirname "$DEST/$1")"; then
+        fail "$1: could not create $(dirname "$DEST/$1") in the archive"
+        return 1
+    fi
+}
+
 DONE_AT_START=$(count_done)
 STOPPED_FOR_TIME=false
 START=$SECONDS
 PACKED_NOW=()
+
+# Tar balls an earlier job packed but did not finish uploading go first. They
+# fill the scratch window, so the loop below would wait for room forever if it
+# only reached them after the window check.
+for n in "${TARS[@]}"; do
+    f="$n${EXT_OF[$n]}"
+    [ -f "$STATE/done/$n" ] && continue
+    [ -f "$STATE/packed/$n" ] && [ -f "$STAGING/$f" ] || continue
+    make_dest_dirs "$n" || break
+    log "$f: already packed, resuming upload"
+    process_tar "$n" "${EXT_OF[$n]}" "${KEEP_OF[$n]}" > "$STATE/logs/$n.log" 2>&1 &
+done
+
 for n in "${TARS[@]}"; do
     ext=${EXT_OF[$n]}
     f="$n$ext"
     [ -f "$STATE/done/$n" ] && continue
     [ -f "$STATE/FAILED" ] && break
+    # Uploading since the loop above
+    [ -f "$STATE/packed/$n" ] && [ -f "$STAGING/$f" ] && continue
 
     # Wait for a free packer and for room on scratch
     while [ ! -f "$STATE/FAILED" ]; do
@@ -695,20 +723,7 @@ for n in "${TARS[@]}"; do
         break
     fi
 
-    if [ ! -f "$STATE/dest_made" ]; then
-        remote_dir "$DEST" || { fail "could not create $DEST in the archive"; break; }
-        touch "$STATE/dest_made"
-    fi
-    if [[ $n == */* ]] && ! remote_dir "$(dirname "$DEST/$n")"; then
-        fail "$f: could not create $(dirname "$DEST/$n") in the archive"
-        break
-    fi
-
-    if [ -f "$STATE/packed/$n" ] && [ -f "$STAGING/$f" ]; then
-        log "$f: already packed, resuming upload"
-        process_tar "$n" "$ext" "${KEEP_OF[$n]}" > "$STATE/logs/$n.log" 2>&1 &
-        continue
-    fi
+    make_dest_dirs "$n" || break
 
     PACKED_NOW+=("$n")
     if [ "$PACKERS" -eq 1 ]; then
