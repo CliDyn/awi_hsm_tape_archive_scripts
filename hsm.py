@@ -10,7 +10,9 @@ At most HSM_CONN (default 5, as HSM support allows) ssh or rsync connections
 per user are used.
 Every connection made by these scripts holds one of HSM_CONN lock files in
 HSM_SLOT_DIR, which is shared by all jobs of the user, so parallel archive
-and retrieve jobs together stay within the limit. On Albedo's GPFS flock()
+and retrieve jobs together stay within the limit. Transfers (hsm.py slot) use
+slots 1 to HSM_CONN-1, so slot 0 stays free for short commands (listings, quota,
+size checks), which would otherwise wait hours behind running uploads. On Albedo's GPFS flock()
 locks only hold within one node; fcntl locks (lockf) hold across nodes, so
 only those are used.
 
@@ -72,11 +74,13 @@ def try_lock(path):
         return None
 
 
-def slot():
-    """Take one of CONN connection slots; returns the open lock file."""
+def slot(first=0):
+    """Take one of the connection slots first to CONN-1; returns the open lock file.
+    Long transfers pass first=1, so slot 0 is always free soon for short commands."""
     os.makedirs(SLOT_DIR, exist_ok=True)
+    first = min(first, CONN - 1)
     while True:
-        for i in range(CONN):
+        for i in range(first, CONN):
             f = try_lock(os.path.join(SLOT_DIR, 'slot.%d' % i))
             if f:
                 return f
@@ -217,7 +221,7 @@ def main():
         elif cmd == 'stage':
             sys.stdout.write(stage(args[0]))
         elif cmd == 'slot':
-            lock = slot()
+            lock = slot(first=1)
             try:
                 return subprocess.call(args)
             finally:
