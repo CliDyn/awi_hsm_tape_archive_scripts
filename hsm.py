@@ -19,7 +19,7 @@ only those are used.
 Used as a module by delete_source.py, and from the shell scripts as
 
     hsm.py ls [-r] PATH     tab-separated: path below PATH, size, archdone,
-                            online, number of copies, md5 of every copy
+                            online, number of tape copies, md5 of every tape copy
     hsm.py run COMMAND      run a short command, print its output, exit with its code
     hsm.py pending PATH     bytes below PATH that are not yet archived
     hsm.py quota PROJECT    online bytes, online limit, total bytes, total limit,
@@ -163,11 +163,22 @@ def stage(path):
 
 
 def status(entry):
-    """Archive state of one samcli entry."""
+    """Archive state of one samcli entry.
+
+    Only tape copies count: ScoutAM may also keep a disk copy (media type
+    POSIX, archive set projects.Ext) in 50 GiB sections with an md5 per
+    section, which is not the md5 of the file. A copy counts as tape when all
+    its sections are on LTO media; any other media type is not counted, so the
+    checks refuse rather than trust an unknown kind of copy.
+    """
     flags = entry.get('status_flags') or []
-    md5s = []
+    md5s, disk = [], 0
     for c in entry.get('copies') or []:
-        sums = set(s.get('checksum') for s in c.get('sections') or [] if s.get('checksum_type') == 'md5')
+        sections = c.get('sections') or []
+        if not sections or not all(str(x.get('media_type', '')).startswith('LTO') for x in sections):
+            disk += 1
+            continue
+        sums = set(x.get('checksum') for x in sections if x.get('checksum_type') == 'md5')
         # A copy spread over several tapes has one section per tape; all must carry the same md5
         md5s.append(sums.pop() if len(sums) == 1 else '?')
     return {
@@ -175,7 +186,8 @@ def status(entry):
         'size': entry.get('size', 0),
         'archdone': 'archdone' in flags,
         'online': 'offline' not in flags,
-        'copies': len(entry.get('copies') or []),
+        'copies': len(md5s),
+        'other_copies': disk,
         'md5s': md5s,
     }
 
