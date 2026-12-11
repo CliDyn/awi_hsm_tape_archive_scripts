@@ -209,15 +209,27 @@ def split_years(per_year, lo, hi):
         chunks = [chunks[c] for c in sorted(chunks)]
         if k == 1 or all(sum(per_year[y] for y in c) <= hi for c in chunks):
             break
-    # A short last chunk joins the one before it if that stays below the maximum
-    if len(chunks) > 1:
-        last = sum(per_year[y] for y in chunks[-1])
-        prev = sum(per_year[y] for y in chunks[-2])
-        if last < lo and last + prev <= hi:
+    # A run that starts or ends inside a calendar block leaves a short first or
+    # last chunk. It joins its neighbour if that stays below the maximum, else
+    # takes years from it while the neighbour stays at the minimum or above.
+    size = lambda c: sum(per_year[y] for y in c)
+    if len(chunks) > 1 and size(chunks[0]) < lo:
+        if size(chunks[0]) + size(chunks[1]) <= hi:
+            chunks[0:2] = [chunks[0] + chunks[1]]
+        else:
+            nxt = chunks[1]
+            while size(chunks[0]) < lo and len(nxt) > 1 and size(nxt) - per_year[nxt[0]] >= lo:
+                chunks[0].append(nxt.pop(0))
+    if len(chunks) > 1 and size(chunks[-1]) < lo:
+        if size(chunks[-1]) + size(chunks[-2]) <= hi:
             # pop first: 'chunks[-2] += chunks.pop()' assigns to the index
             # taken before the pop, overwriting the chunk before
             tail = chunks.pop()
             chunks[-1] = chunks[-1] + tail
+        else:
+            prev = chunks[-2]
+            while size(chunks[-1]) < lo and len(prev) > 1 and size(prev) - per_year[prev[-1]] >= lo:
+                chunks[-1].insert(0, prev.pop())
     return chunks
 
 
