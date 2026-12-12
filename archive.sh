@@ -80,6 +80,9 @@ usage() {
     echo "  --margin-hours N  Start no new tar ball when less than N hours of the job are left (default 2)"
     echo "  --no-resubmit     Do not submit a follow-up job when the time limit stops this one"
     echo "  --update-tool     Replace the copy of the scripts in <state>/tool with this version"
+    echo "  --moved-from OLD  Resume an archive whose source was moved (copied with cp -a) from OLD to SOURCE:"
+    echo "                    reads from SOURCE, but the tar balls keep the paths below OLD, like the ones"
+    echo "                    already archived, so INDEX.txt and retrieve.sh stay consistent"
     echo "  -n, --dry-run     Only create and show the packing plan"
     echo "  -h, --help        Show this help message and exit"
     echo ""
@@ -118,6 +121,7 @@ ZSTD_LEVEL=""
 MARGIN_HOURS=2
 RESUBMIT=true
 UPDATE_TOOL=false
+MOVED_FROM=""
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -141,6 +145,7 @@ while [[ $# -gt 0 ]]; do
         --margin-hours) MARGIN_HOURS=$2; shift ;;
         --no-resubmit) RESUBMIT=false ;;
         --update-tool) UPDATE_TOOL=true ;;
+        --moved-from) MOVED_FROM=${2%/}; shift ;;
         -n|--dry-run) DRY_RUN=true ;;
         -h|--help) usage 0 ;;
         -*) echo "Unknown option: $1"; usage 1 ;;
@@ -335,6 +340,57 @@ fi
 
 # A state directory belongs to one source, destination and mode
 CONFIG="$STATE/config"
+
+# The source was moved (cp -a keeps sizes and mtimes) after part of it was
+# archived: point the plan and the manifests at the new place and remember the
+# old one, under which the tar balls store their files (ARCHIVED_AS). Done once;
+# later runs find SOURCE in the config already.
+if [ -n "$MOVED_FROM" ] && [ -f "$CONFIG" ] && grep -qxF "SOURCE	$MOVED_FROM" "$CONFIG"; then
+    $DRY_RUN && die "--moved-from rewrites the state; run it without --dry-run"
+    [[ $MOVED_FROM == /* ]] || die "--moved-from needs an absolute path: $MOVED_FROM"
+    log "Source moved from $MOVED_FROM: pointing the plan and manifests in $STATE at $SOURCE"
+    /usr/bin/python3 -I - "$STATE" "$MOVED_FROM" "$SOURCE" <<'EOF' || die "Could not rewrite the state for the moved source"
+import os, sys
+state, old, new = sys.argv[1], sys.argv[2] + '/', sys.argv[3] + '/'
+ENC = dict(encoding='utf-8', errors='surrogateescape')
+
+def rewrite(path, col):
+    with open(path, **ENC) as f:
+        lines = f.read().split('\n')
+    changed = missing = 0
+    for i, line in enumerate(lines):
+        c = line.split('\t')
+        if len(c) > col and c[col].startswith(old):
+            c[col] = new + c[col][len(old):]
+            lines[i] = '\t'.join(c)
+            changed += 1
+            if not os.path.lexists(c[col]):
+                missing += 1
+    tmp = path + '.moved'
+    with open(tmp, 'w', **ENC) as f:
+        f.write('\n'.join(lines))
+    os.replace(tmp, path)
+    return changed, missing
+
+n = {'plan': [0, 0], 'manifest': [0, 0]}
+for sub, ext, col in (('plan', '.lst', 0), ('manifest', '.tsv', 3)):
+    for root, _, files in os.walk(os.path.join(state, sub)):
+        for name in files:
+            if name.endswith(ext):
+                c, m = rewrite(os.path.join(root, name), col)
+                n[sub][0] += c
+                n[sub][1] += m
+print('rewrote %d paths in the plan and %d in the manifests' % (n['plan'][0], n['manifest'][0]))
+missing = n['plan'][1] + n['manifest'][1]
+if missing:
+    print('ERROR: %d of these paths do not exist below %s' % (missing, new))
+    sys.exit(1)
+EOF
+    awk -F '\t' -v s="$SOURCE" -v o="$MOVED_FROM" 'BEGIN {OFS = FS}
+        $1 == "SOURCE" {$2 = s} $1 == "ARCHIVED_AS" {seen = 1} {print}
+        END {if (!seen) print "ARCHIVED_AS", o}' "$CONFIG" > "$CONFIG.moved" && mv "$CONFIG.moved" "$CONFIG"
+fi
+
 if [ -f "$CONFIG" ]; then
     grep -qxF "SOURCE	$SOURCE" "$CONFIG" && grep -qxF "DEST	$DEST" "$CONFIG" \
         || die "$STATE was used for a different source or destination, see $CONFIG"
@@ -348,6 +404,18 @@ if [ -f "$CONFIG" ]; then
 else
     printf 'SOURCE\t%s\nDEST\t%s\nNAME\t%s\nCOMPRESS\t%s\nMODE\t%s\nYEARS\t%s\n' \
         "$SOURCE" "$DEST" "$NAME" "$COMPRESS" "$MODE" "${YEARS:-all}" > "$CONFIG"
+fi
+
+# Files of a moved source are read from SOURCE but stored under the old path
+ARCHIVED_AS=$(awk -F '\t' '$1 == "ARCHIVED_AS" {print $2}' "$CONFIG" 2>/dev/null)
+PACK_NAMES=()
+CMP_NAMES=()
+if [ -n "$ARCHIVED_AS" ] && [ "$ARCHIVED_AS" != "$SOURCE" ]; then
+    # Member names have no leading /; S: symlink targets stay as they are
+    PACK_NAMES=(--transform "s|^${SOURCE#/}/|${ARCHIVED_AS#/}/|S")
+    CMP_NAMES=(--transform "s|^${ARCHIVED_AS#/}/|${SOURCE#/}/|S")
+    SOURCE_RE=$(printf '%s' "$SOURCE" | sed 's/[][\\.*^$|]/\\&/g')
+    log "Tar balls store the files under $ARCHIVED_AS, where they were before they were moved"
 fi
 
 # A finished archive there would be overwritten
@@ -517,9 +585,9 @@ process_tar() {
     fi
     if $COMPARE; then
         if [ -n "$ext" ]; then
-            { "$ZSTD" -dcq "$tarfile" | tar -b 2048 -C / -df -; } > "$STATE/logs/$n.compare" 2>&1 &
+            { "$ZSTD" -dcq "$tarfile" | tar -b 2048 -C / "${CMP_NAMES[@]}" -df -; } > "$STATE/logs/$n.compare" 2>&1 &
         else
-            tar -b 2048 -C / -df "$tarfile" > "$STATE/logs/$n.compare" 2>&1 &
+            tar -b 2048 -C / "${CMP_NAMES[@]}" -df "$tarfile" > "$STATE/logs/$n.compare" 2>&1 &
         fi
         pid_cmp=$!
     fi
@@ -540,6 +608,12 @@ process_tar() {
             # These files stay in the source, so a change since packing does not matter
             echo "differences to the source tolerated, its files are not deleted" > "$STATE/compare/$n.ok"
             echo "tar --compare: files changed since packing (tolerated), see $STATE/logs/$n.compare"
+        elif [ $rc -eq 1 ] && [ ${#CMP_NAMES[@]} -gt 0 ] && [ -s "$STATE/logs/$n.compare" ] \
+            && ! grep -qvE ': (Uid|Gid) differs$' "$STATE/logs/$n.compare"; then
+            # Tar balls packed before the source was moved: the copy belongs to
+            # whoever made it; contents, sizes, modes and times all match
+            echo "only owner and group differ from the moved source" > "$STATE/compare/$n.ok"
+            echo "tar --compare: only owner and group differ from the moved source (accepted), see $STATE/logs/$n.compare"
         else
             echo "tar --compare found differences (exit $rc), see $STATE/logs/$n.compare"
             ok=false
@@ -621,11 +695,11 @@ pack_tar() {
     log "$f: packing $(wc -l < "$lst") files ..."
     rm -f "$STAGING/$f" "$STAGING/$f~" "$STATE/packed/$n"
     if [ -n "$ext" ]; then
-        tar -b 2048 --index-file="$STATE/idx/$n.idx" -cvvf - -T "$lst" 2> "$STATE/logs/$n.tar.err" \
+        tar -b 2048 "${PACK_NAMES[@]}" --index-file="$STATE/idx/$n.idx" -cvvf - -T "$lst" 2> "$STATE/logs/$n.tar.err" \
             | "$ZSTD" "-$ZSTD_LEVEL" -T"$THREADS" -q -o "$STAGING/$f~" 2> "$STATE/logs/$n.zstd.err"
         rcs=("${PIPESTATUS[@]}")
     else
-        tar -b 2048 --index-file="$STATE/idx/$n.idx" -cvvf "$STAGING/$f~" -T "$lst" \
+        tar -b 2048 "${PACK_NAMES[@]}" --index-file="$STATE/idx/$n.idx" -cvvf "$STAGING/$f~" -T "$lst" \
             > /dev/null 2> "$STATE/logs/$n.tar.err"
         rcs=($? 0)
     fi
@@ -641,6 +715,10 @@ pack_tar() {
         return 1
     fi
     mv "$STAGING/$f~" "$STAGING/$f"
+    # tar -v lists the names as read, not as stored: show the stored (old) path
+    if [ ${#PACK_NAMES[@]} -gt 0 ]; then
+        sed -i "s| $SOURCE_RE/| $ARCHIVED_AS/|g" "$STATE/idx/$n.idx"
+    fi
     if ! write_manifest "$lst" "$STATE/manifest/$n.tsv" 2> "$STATE/logs/$n.manifest.err"; then
         fail "$f: could not record file sizes, see $STATE/logs/$n.manifest.err"
         return 1
@@ -682,6 +760,27 @@ make_dest_dirs() {
     fi
 }
 
+# A follow-up job that continues after this one (afterany), for the time limit
+FOLLOWUP=""
+submit_followup() {
+    local account partition timelimit qos stdout
+    account=$(sed -n 's/.* Account=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
+    partition=$(sed -n 's/.* Partition=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
+    timelimit=$(sed -n 's/.* TimeLimit=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
+    qos=$(sed -n 's/.* QOS=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
+    stdout=$(sed -n 's/^ *StdOut=\(.*\)$/\1/p' <<<"$JOB_INFO")
+    FOLLOWUP=$(sbatch --parsable --dependency=afterany:"$SLURM_JOB_ID" \
+            --account="$account" --partition="$partition" --qos="$qos" --time="$timelimit" \
+            --output="$(dirname "$stdout")/archive_%j.log" \
+            "$TOOL/archive.sh" "${ORIG_ARGS[@]}" 2>&1)
+}
+cancel_followup() {
+    if [ -n "$FOLLOWUP" ]; then
+        scancel "$FOLLOWUP" && log "Follow-up job $FOLLOWUP cancelled"
+        FOLLOWUP=""
+    fi
+}
+
 DONE_AT_START=$(count_done)
 STOPPED_FOR_TIME=false
 START=$SECONDS
@@ -720,6 +819,16 @@ for n in "${TARS[@]}"; do
     if [ -n "$DEADLINE" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
         log "Less than ${MARGIN_HOURS}h left in this job, no new tar balls"
         STOPPED_FOR_TIME=true
+        # Submit the follow-up job now: if slow uploads outlast the time limit,
+        # Slurm stops this job before it gets to the end
+        if $RESUBMIT && [ -n "${SLURM_JOB_ID:-}" ] && [ "$(count_done)" -gt "$DONE_AT_START" ]; then
+            if submit_followup; then
+                log "Follow-up job $FOLLOWUP submitted; it starts when this job ends"
+            else
+                log "Could not submit the follow-up job yet: $FOLLOWUP"
+                FOLLOWUP=""
+            fi
+        fi
         break
     fi
 
@@ -755,27 +864,25 @@ if [ $RAW_BYTES -gt 0 ] && [ $ELAPSED -gt 0 ]; then
 fi
 if [ -f "$STATE/FAILED" ]; then
     cat "$STATE/FAILED"
+    cancel_followup
     log "Archive INCOMPLETE. Fix the problem and resubmit the same command to resume."
     exit 1
 fi
 if [ "$NDONE" -ne "$TOTAL" ]; then
+    if [ -n "$FOLLOWUP" ]; then
+        log "$((TOTAL - NDONE)) tar balls left, continuing in job $FOLLOWUP"
+        exit 0
+    fi
     if $STOPPED_FOR_TIME && $RESUBMIT && [ "$NDONE" -gt "$DONE_AT_START" ]; then
-        account=$(sed -n 's/.* Account=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
-        partition=$(sed -n 's/.* Partition=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
-        timelimit=$(sed -n 's/.* TimeLimit=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
-        qos=$(sed -n 's/.* QOS=\([^ ]*\).*/\1/p' <<<"$JOB_INFO")
-        stdout=$(sed -n 's/^ *StdOut=\(.*\)$/\1/p' <<<"$JOB_INFO")
-        out=$(sbatch --parsable --dependency=afterany:"$SLURM_JOB_ID" \
-                --account="$account" --partition="$partition" --qos="$qos" --time="$timelimit" \
-                --output="$(dirname "$stdout")/archive_%j.log" \
-                "$TOOL/archive.sh" "${ORIG_ARGS[@]}" 2>&1) \
-            || die "Could not resubmit: $out. Resubmit the same command to resume."
-        log "$((TOTAL - NDONE)) tar balls left, continuing in job $out"
+        submit_followup || die "Could not resubmit: $FOLLOWUP. Resubmit the same command to resume."
+        log "$((TOTAL - NDONE)) tar balls left, continuing in job $FOLLOWUP"
         exit 0
     fi
     log "Archive INCOMPLETE. Resubmit the same command to resume."
     exit 1
 fi
+# Everything got done after all: the follow-up job is not needed
+cancel_followup
 
 # =============================================================================
 # Index and metadata: INDEX.txt maps every file to its tar ball
@@ -783,7 +890,7 @@ fi
 
 log "Writing INDEX.txt and ${NAME}_meta.tar ..."
 {
-    echo "$SOURCE"
+    echo "${ARCHIVED_AS:-$SOURCE}"
     echo "archived to: $DEST"
     echo "date: $(date)"
     echo "---"

@@ -40,7 +40,7 @@ Archives one directory:
 
 New files and folders in the archive take the group of the project folder, which has the setgid bit, so no `chgrp` is needed.
 
-The first real run copies the scripts to `<state>/tool/` (with the git commit in `tool/VERSION`). Follow-up jobs run that copy, and starting the same command from the repository again hands over to it, so changes to the repository never reach an archive in progress; `--update-tool` replaces the copy. Each job copies its Slurm log to `<state>/archive_<job>.log` when it ends. A job runs for at most 12 hours. When fewer than `--margin-hours` (default 2) are left, it starts no new tar ball, waits for the running uploads and submits itself again. Resubmitting the same command by hand also resumes after a failure; finished tar balls are skipped, and a tar ball that is already in the archive is not sent again. When the run used `--md5` and `--compare` and every tar ball passed all checks, it writes `delete_source.sh` to the state directory. Deleting the source is left to you.
+The first real run copies the scripts to `<state>/tool/` (with the git commit in `tool/VERSION`). Follow-up jobs run that copy, and starting the same command from the repository again hands over to it, so changes to the repository never reach an archive in progress; `--update-tool` replaces the copy. Each job copies its Slurm log to `<state>/archive_<job>.log` when it ends. A job runs for at most 12 hours. When fewer than `--margin-hours` (default 2) are left, it starts no new tar ball, submits a follow-up job that starts when this one ends, and waits for the running uploads; the follow-up is cancelled again if the job finishes everything or fails. Resubmitting the same command by hand also resumes after a failure; finished tar balls are skipped, and a tar ball that is already in the archive is not sent again. When the run used `--md5` and `--compare` and every tar ball passed all checks, it writes `delete_source.sh` to the state directory. Deleting the source is left to you.
 
 ### `--mode awiesm3` (`plan_awiesm3.py`)
 For an AWI-ESM3 experiment folder, so that single variables can be retrieved, e.g. to cmorize them again, without the whole experiment:
@@ -138,6 +138,7 @@ Change `#SBATCH --account` in both scripts to the account that should be charged
 | `--margin-hours N` | Start no new tar ball when fewer than N hours of the job are left, default 2 |
 | `--no-resubmit` | Do not submit a follow-up job when the time limit stops this one |
 | `--update-tool` | Replace the copy of the scripts in `<state>/tool` with the version you start |
+| `--moved-from OLD` | Resume an archive whose source was copied (`cp -a`) from OLD to SOURCE and deleted there. The plan and manifests are pointed at SOURCE once, the tar balls keep storing the files under OLD like the ones already archived (INDEX.txt and `retrieve.sh` stay consistent), and the compare accepts tar balls packed before the move whose files differ only in owner and group |
 | `-n, --dry-run` | Only create and show the packing plan |
 
 ### `retrieve.sh`
