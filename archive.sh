@@ -806,8 +806,11 @@ for n in "${TARS[@]}"; do
     # Uploading since the loop above
     [ -f "$STATE/packed/$n" ] && [ -f "$STAGING/$f" ] && continue
 
-    # Wait for a free packer and for room on scratch
+    # Wait for a free packer and for room on scratch. Stop waiting at the
+    # deadline, so the check below submits the follow-up job even while the
+    # uploads wait for tape and the scratch window stays full.
     while [ ! -f "$STATE/FAILED" ]; do
+        [ -n "$DEADLINE" ] && [ "$(date +%s)" -ge "$DEADLINE" ] && break
         busy=$(packing_count)
         if [ "$busy" -lt "$PACKERS" ] && { ! $DELETE_SCRATCH || [ $(( $(staged_count) + busy )) -lt "$WINDOW" ]; }; then
             break
